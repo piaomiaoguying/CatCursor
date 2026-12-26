@@ -45,6 +45,39 @@ final class LaserView: NSView {
     }
 }
 
+struct DemoPhase {
+    enum Kind {
+        case hold(x: Double, y: Double)
+        case line(x0: Double, y0: Double, x1: Double, y1: Double, drag: Bool)
+        case orbit(cx: Double, cy: Double, rx: Double, ry: Double, a0: Double, turns: Double, drag: Bool)
+        case click(side: String, x: Double, y: Double)
+        case scroll(x: Double, y: Double, dy: Double, every: Double)
+    }
+    let dur: Double
+    let kind: Kind
+
+    var drag: Bool {
+        switch kind {
+        case .line(_, _, _, _, let d): return d
+        case .orbit(_, _, _, _, _, _, let d): return d
+        default: return false
+        }
+    }
+
+    func pos(at t: Double) -> (x: Double, y: Double) {
+        let u = dur > 0 ? min(1, max(0, t / dur)) : 0
+        switch kind {
+        case .hold(let x, let y), .click(_, let x, let y), .scroll(let x, let y, _, _):
+            return (x, y)
+        case .line(let x0, let y0, let x1, let y1, _):
+            return (x0 + (x1 - x0) * u, y0 + (y1 - y0) * u)
+        case .orbit(let cx, let cy, let rx, let ry, let a0, let turns, _):
+            let a = a0 + 2 * Double.pi * turns * u
+            return (cx + rx * cos(a), cy + ry * sin(a))
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let dot: NSPanel
@@ -56,7 +89,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let benchmarkDrag = CommandLine.arguments.contains("--benchmark-drag")
     let benchmark = CommandLine.arguments.contains("--benchmark")
     let selfTest = CommandLine.arguments.contains("--self-test")
+    let demo = CommandLine.arguments.contains("--demo")
     var selfTestStarted = false
+    var demoPhases: [DemoPhase] = []
+    var demoStart: TimeInterval = 0
+    var demoPhaseIdx = 0
+    var demoPhaseStart: TimeInterval = 0
+    var demoDuration = 60.0
+    var demoLeft = false
+    var demoClickDone = false
+    var demoScrollNext: TimeInterval = 0
 
     var nextCheck: TimeInterval = 0
     var hidden = false
@@ -153,7 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func refresh(_ clock: CADisplayLink) {
-        if benchmarkDrag {
+        if demo {
+            demoStep(clock.timestamp)
+        } else if benchmarkDrag {
             let t = clock.timestamp
             move(
                 testPoint: NSPoint(x: 650 + 220 * sin(t * 3), y: 480 + 100 * cos(t * 2)),
@@ -163,6 +207,140 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if !paused {
             stage.tick(now: CACurrentMediaTime() * 1000)
+        }
+    }
+
+    private func demoBuild() {
+        func hold(_ dur: Double, _ x: Double, _ y: Double) -> DemoPhase {
+            DemoPhase(dur: dur, kind: .hold(x: x, y: y))
+        }
+        func line(_ dur: Double, _ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ drag: Bool = false) -> DemoPhase {
+            DemoPhase(dur: dur, kind: .line(x0: x0, y0: y0, x1: x1, y1: y1, drag: drag))
+        }
+        func orbit(_ dur: Double, _ cx: Double, _ cy: Double, _ rx: Double, _ ry: Double, _ a0: Double, _ turns: Double, _ drag: Bool = false) -> DemoPhase {
+            DemoPhase(dur: dur, kind: .orbit(cx: cx, cy: cy, rx: rx, ry: ry, a0: a0, turns: turns, drag: drag))
+        }
+        func click(_ dur: Double, _ side: String, _ x: Double, _ y: Double) -> DemoPhase {
+            DemoPhase(dur: dur, kind: .click(side: side, x: x, y: y))
+        }
+        func scroll(_ dur: Double, _ x: Double, _ y: Double, _ dy: Double, _ every: Double) -> DemoPhase {
+            DemoPhase(dur: dur, kind: .scroll(x: x, y: y, dy: dy, every: every))
+        }
+        demoPhases = [
+            hold(0.8, 1024, 560),
+            line(1.2, 1024, 560, 1150, 560),
+            orbit(2.0, 1080, 560, 70, 40, 0, 1),
+            click(1.2, "left", 1150, 560),
+            click(1.2, "right", 1150, 560),
+            click(1.2, "both", 1150, 560),
+            line(0.6, 1150, 560, 1344, 520),
+            orbit(7.2, 1024, 520, 320, 150, 0, 1, true),
+            hold(1.6, 1344, 520),
+            line(0.6, 1344, 520, 650, 520),
+            orbit(2.0, 830, 520, 180, 110, Double.pi, 2),
+            line(0.6, 650, 520, 1430, 520),
+            hold(1.0, 1430, 520),
+            scroll(2.2, 1430, 520, 95, 0.07),
+            hold(1.4, 1430, 520),
+            click(1.0, "left", 1430, 520),
+            click(1.0, "right", 1430, 520),
+            click(1.0, "both", 1430, 520),
+            line(0.7, 1430, 520, 664, 560),
+            orbit(8.5, 1024, 560, 360, 160, Double.pi, -1, true),
+            hold(1.5, 664, 560),
+            line(0.6, 664, 560, 1520, 580),
+            line(0.6, 1520, 580, 520, 580),
+            line(0.6, 520, 580, 1450, 560),
+            orbit(2.0, 1300, 560, 150, 100, 0, 2),
+            scroll(2.0, 1450, 560, 85, 0.07),
+            hold(1.3, 1450, 560),
+            click(0.9, "left", 1450, 560),
+            click(0.9, "right", 1450, 560),
+            click(0.9, "both", 1450, 560),
+            line(0.4, 1450, 560, 1274, 560),
+            orbit(6.0, 1024, 560, 250, 110, 0, 1, true),
+            hold(1.6, 1274, 560),
+            orbit(2.4, 1024, 560, 250, 80, 0, 1),
+            hold(0.7, 1274, 560),
+            click(0.3, "left", 1274, 560),
+        ]
+        if let s = ProcessInfo.processInfo.environment["CAT_DEMO_SECONDS"], let v = Double(s), v > 0 {
+            demoDuration = v
+        } else {
+            demoDuration = demoPhases.reduce(0) { $0 + $1.dur }
+        }
+    }
+
+    private func demoStep(_ ts: TimeInterval) {
+        if demoStart == 0 {
+            demoStart = ts
+            demoBuild()
+            demoPhaseIdx = 0
+            demoPhaseStart = 0
+            demoLeft = false
+            demoClickDone = false
+            print("demo start, duration", demoDuration)
+            fflush(stdout)
+        }
+        let t = ts - demoStart
+        if t >= demoDuration {
+            if demoLeft { demoLeft = false }
+            print("demo end")
+            fflush(stdout)
+            quit()
+            return
+        }
+        while demoPhaseIdx < demoPhases.count && t >= demoPhaseStart + demoPhases[demoPhaseIdx].dur {
+            demoPhaseStart += demoPhases[demoPhaseIdx].dur
+            demoPhaseIdx += 1
+            demoClickDone = false
+            if demoPhaseIdx < demoPhases.count, case .scroll = demoPhases[demoPhaseIdx].kind {
+                demoScrollNext = demoPhaseStart
+            }
+        }
+        if demoPhaseIdx >= demoPhases.count {
+            quit()
+            return
+        }
+        let ph = demoPhases[demoPhaseIdx]
+        let local = t - demoPhaseStart
+        let pp = ph.pos(at: local)
+        let np = NSPoint(x: pp.x, y: pp.y)
+        switch ph.kind {
+        case .click(let side, let x, let y):
+            if !demoClickDone {
+                demoClickDone = true
+                if demoLeft {
+                    move(testPoint: np, testLeft: false)
+                    demoLeft = false
+                }
+                move(side, testPoint: NSPoint(x: x, y: y), testLeft: false)
+            } else {
+                move(testPoint: np, testLeft: false)
+            }
+        case .scroll(let x, let y, let dy, let every):
+            if t + 1e-4 >= demoScrollNext {
+                move("scroll", 0, dy, testPoint: NSPoint(x: x, y: y), testLeft: false)
+                demoScrollNext += every
+            } else {
+                move(testPoint: np, testLeft: false)
+            }
+        default:
+            if ph.drag {
+                if !demoLeft {
+                    move("left", testPoint: np, testLeft: true)
+                    demoLeft = true
+                } else {
+                    move(testPoint: np, testLeft: true)
+                }
+            } else {
+                if demoLeft {
+                    move(testPoint: np, testLeft: false)
+                    demoLeft = false
+                } else {
+                    move(testPoint: np, testLeft: false)
+                }
+            }
         }
     }
 
@@ -234,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func event(_ e: NSEvent) {
+        if demo { return }
         switch e.type {
         case .scrollWheel: move("scroll", Double(e.scrollingDeltaX), Double(-e.scrollingDeltaY))
         case .leftMouseUp, .leftMouseDragged: move()
