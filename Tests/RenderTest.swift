@@ -1,10 +1,100 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import Metal
 
 // Headless harness: replays a scenario deterministically through the native engine
 // and writes pose dumps + PNG snapshots so results can be compared with the
 // original JS implementation.
+
+final class OffscreenTarget {
+    let useMetal: Bool
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let cgCtx: CGContext?
+    let metalSurface: MetalSurface?
+    let metalTarget: MTLTexture?
+    let metalRenderer: MetalRenderer?
+    var canvas: CGCanvas
+    private var metalCanvas: MetalCanvas?
+    private var metalCmd: MTLCommandBuffer?
+
+    init(pointsW: Double, pointsH: Double, dpr: Double, useMetal: Bool) {
+        self.useMetal = useMetal
+        let pw = Int(pointsW * dpr), ph = Int(pointsH * dpr)
+        self.pixelWidth = pw
+        self.pixelHeight = ph
+        if useMetal, let r = MetalRenderer.shared,
+           let surf = MetalSurface(renderer: r, pixelWidth: pw, pixelHeight: ph, viewWidth: pointsW, viewHeight: pointsH)
+        {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
+            d.usage = .renderTarget
+            d.storageMode = .private
+            let tex = r.device.makeTexture(descriptor: d)!
+            self.metalRenderer = r
+            self.metalSurface = surf
+            self.metalTarget = tex
+            self.cgCtx = nil
+            self.canvas = CGCanvas(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!)
+        } else {
+            self.metalRenderer = nil
+            self.metalSurface = nil
+            self.metalTarget = nil
+            let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.translateBy(x: 0, y: CGFloat(ph))
+            ctx.scaleBy(x: CGFloat(dpr), y: CGFloat(-dpr))
+            self.cgCtx = ctx
+            self.canvas = CGCanvas(ctx)
+        }
+    }
+
+    func beginFrame() {
+        guard useMetal, let surface = metalSurface, let r = metalRenderer, let target = metalTarget else { return }
+        let cb = r.queue.makeCommandBuffer()!
+        let (cv, mc) = surface.begin(commandBuffer: cb, target: target)
+        canvas = cv
+        metalCanvas = mc
+        metalCmd = cb
+    }
+
+    func endFrame(readback: Bool) -> CGImage? {
+        if useMetal {
+            guard let mc = metalCanvas, let cb = metalCmd else { return nil }
+            mc.finish()
+            var buf: MTLBuffer? = nil
+            var rowBytes = 0
+            if readback {
+                rowBytes = ((pixelWidth * 4 + 255) / 256) * 256
+                buf = metalRenderer!.device.makeBuffer(length: rowBytes * pixelHeight, options: .storageModeShared)
+                if let enc = cb.makeBlitCommandEncoder(), let b = buf, let tex = metalTarget {
+                    enc.copy(from: tex, sourceSlice: 0, sourceLevel: 0,
+                             sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                             sourceSize: MTLSize(width: pixelWidth, height: pixelHeight, depth: 1),
+                             to: b, destinationOffset: 0, destinationBytesPerRow: rowBytes,
+                             destinationBytesPerImage: rowBytes * pixelHeight)
+                    enc.endEncoding()
+                }
+            }
+            cb.commit()
+            cb.waitUntilCompleted()
+            metalCanvas = nil
+            metalCmd = nil
+            guard readback, let b = buf else { return nil }
+            let data = Data(bytes: b.contents(), count: rowBytes * pixelHeight)
+            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+            let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            return CGImage(
+                width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: rowBytes, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+        guard readback else { return nil }
+        return cgCtx?.makeImage()
+    }
+}
 
 @main
 struct RenderTest {
@@ -57,10 +147,12 @@ struct RenderTest {
         let events = scenario["events"] as? [[String: Any]] ?? []
 
         let rig = CatRig.shared
-        let mainCtx = makeContext(width: Int(300 * dpr), height: Int(300 * dpr), dpr: dpr)
-        let ballCtx = makeContext(width: Int(300 * dpr), height: Int(300 * dpr), dpr: dpr)
-        let mainCanvas = CGCanvas(mainCtx)
-        let ballCanvas = CGCanvas(ballCtx)
+        let useMetal = ProcessInfo.processInfo.environment["CAT_RENDERER"] == "metal"
+        let mainTarget = OffscreenTarget(pointsW: 300, pointsH: 300, dpr: dpr, useMetal: useMetal)
+        let ballTarget = OffscreenTarget(pointsW: 300, pointsH: 300, dpr: dpr, useMetal: useMetal)
+        var mainCanvas = mainTarget.canvas
+        var ballCanvas = ballTarget.canvas
+        var ballSnapshotImg: CGImage? = nil
         let sinE = RigConstants.sinElev
         let cosE = RigConstants.cosElev
 
@@ -120,7 +212,7 @@ struct RenderTest {
             else if action != "" { cat!.press(action, x, y, now) }
         }
 
-        func drawYarn(_ p: CatResult, _ dt: Double, _ now: Double) {
+        func drawYarn(_ p: CatResult, _ dt: Double, _ now: Double, snapshot: Bool) {
             guard let yv = yarn else { return }
             if held {
                 let b = yv.b
@@ -142,6 +234,8 @@ struct RenderTest {
                 yarn = nil
                 return
             }
+            ballTarget.beginFrame()
+            ballCanvas = ballTarget.canvas
             yv.step(dt, held)
             let bx = yv.b.x, bz = yv.b.z
             let x = (bx - 150).rounded(.toNearestOrAwayFromZero)
@@ -151,6 +245,7 @@ struct RenderTest {
             ballCanvas.translate(-x, -y)
             yv.draw(ballCanvas)
             ballCanvas.restore()
+            ballSnapshotImg = ballTarget.endFrame(readback: snapshot)
         }
 
         let bench = ProcessInfo.processInfo.environment["CAT_BENCH"] != nil
@@ -202,13 +297,18 @@ struct RenderTest {
             }
             let x = (p.x).rounded(.toNearestOrAwayFromZero) - 150
             let y = (p.y).rounded(.toNearestOrAwayFromZero) - 190
+            let snapshotFrame = !bench && snapSet.contains(f)
+            mainTarget.beginFrame()
+            mainCanvas = mainTarget.canvas
             mainCanvas.clearRect(0, 0, 300, 300)
             mainCanvas.save()
             mainCanvas.translate(-x, -y)
             rig.draw(mainCanvas, p.pose, x: p.x, y: p.y, scale: p.scale, view: [0, 0, W, H])
             mainCanvas.restore()
             let tD = CFAbsoluteTimeGetCurrent()
-            drawYarn(p, dt, now)
+            let mainImg = mainTarget.endFrame(readback: snapshotFrame)
+            ballSnapshotImg = nil
+            drawYarn(p, dt, now, snapshot: snapshotFrame)
             let t2 = CFAbsoluteTimeGetCurrent()
             if bench {
                 benchTimes.append((t2 - t0) * 1000)
@@ -274,17 +374,17 @@ struct RenderTest {
             }
             frames.append(frame)
 
-            if !bench && f == 60, let ballImg = ballCtx.makeImage() {
+            if !bench && f == 60, let ballImg = ballSnapshotImg {
                 savePNG(ballImg, to: outDir.appendingPathComponent("ball_060.png"))
-                if let m = mainCtx.makeImage() { savePNG(m, to: outDir.appendingPathComponent("main_060.png")) }
+                if let m = mainImg { savePNG(m, to: outDir.appendingPathComponent("main_060.png")) }
             }
-            if !bench && snapSet.contains(f), let mainImg = mainCtx.makeImage() {
+            if !bench && snapSet.contains(f), let mainImg = mainImg {
                 let comp = CGContext(
                     data: nil, width: Int(300 * dpr), height: Int(300 * dpr), bitsPerComponent: 8,
                     bytesPerRow: Int(300 * dpr) * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
                 comp.draw(mainImg, in: CGRect(x: 0, y: 0, width: 300 * dpr, height: 300 * dpr))
-                if let ballImg = ballCtx.makeImage(), yarn != nil {
+                if let ballImg = ballSnapshotImg, yarn != nil {
                     let op = held ? 1 : min(1, (900 - now + released) / 500)
                     comp.setAlpha(op)
                     comp.draw(ballImg, in: CGRect(x: 0, y: 0, width: 300 * dpr, height: 300 * dpr))

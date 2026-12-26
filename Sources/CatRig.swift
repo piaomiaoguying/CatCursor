@@ -461,15 +461,12 @@ final class CatRig {
             }
         }
         let alpha = 1 - pow(1 - f, 1 / Double(gCount))
-        let color = CanvasColor(r: 0, g: 0, b: 0, a: alpha).cg
-        let ctx = o.ctx
-        ctx.saveGState()
-        ctx.setAlpha(CGFloat(clamp(o.globalAlpha)))
-        ctx.setFillColor(color)
+        let prevFill = o.fillColor
+        o.fillColor = CanvasColor(r: 0, g: 0, b: 0, a: alpha)
         let rimsL = rims
         for a in 0..<gCount {
             let c = mix(-4.5, 4.5, Double(a) / Double(gCount - 1))
-            ctx.beginPath()
+            o.beginPath()
             for h in rimsL {
                 let p = h.part >= CatRig.earLPart && h.b > h.a
                     ? h.b - h.a
@@ -494,20 +491,20 @@ final class CatRig {
                             let v = k ? d : uu
                             let px = sxP[f2] + e * v, py = syP[f2] + s * v
                             if w == 0 {
-                                ctx.move(to: CGPoint(x: px, y: py))
+                                o.moveTo(px, py)
                             } else {
-                                ctx.addLine(to: CGPoint(x: px, y: py))
+                                o.lineTo(px, py)
                             }
                             w += step
                         }
-                        ctx.closePath()
+                        o.closePath()
                     }
                     r += p
                 }
             }
-            ctx.fillPath(using: .winding)
+            o.fill()
         }
-        ctx.restoreGState()
+        o.fillColor = prevFill
         o.restore()
     }
 }

@@ -1,19 +1,49 @@
 import Foundation
 import AppKit
+import Metal
+import QuartzCore
 
-// Per-frame drawing surface: a small layer-backed view that renders through CGCanvas.
+// Per-frame drawing surface: a small layer-backed view that renders through
+// CGCanvas (Metal by default, Core Graphics when CAT_RENDERER=cg).
 final class CanvasLayerView: NSView {
     var render: ((CGCanvas) -> Void)?
+    private let useMetal: Bool
+    private var metalSurface: MetalSurface?
 
     override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { false }
 
+    override func makeBackingLayer() -> CALayer {
+        if useMetal, let r = MetalRenderer.shared {
+            let l = CAMetalLayer()
+            l.device = r.device
+            l.pixelFormat = .bgra8Unorm
+            l.framebufferOnly = false
+            l.isOpaque = false
+            l.backgroundColor = NSColor.clear.cgColor
+            return l
+        }
+        return super.makeBackingLayer()
+    }
+
     override init(frame frameRect: NSRect) {
+        useMetal = MetalRenderer.shared != nil && ProcessInfo.processInfo.environment["CAT_RENDERER"] != "cg"
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        if useMetal {
+            layerContentsRedrawPolicy = .never
+            if let ml = layer as? CAMetalLayer {
+                ml.device = MetalRenderer.shared?.device
+                ml.pixelFormat = .bgra8Unorm
+                ml.framebufferOnly = false
+                ml.isOpaque = false
+                ml.backgroundColor = NSColor.clear.cgColor
+            }
+        } else {
+            layerContentsRedrawPolicy = .onSetNeedsDisplay
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -31,6 +61,41 @@ final class CanvasLayerView: NSView {
         let canvas = CGCanvas(ctx)
         render(canvas)
         ctx.restoreGState()
+    }
+
+    func present() {
+        if useMetal {
+            renderMetal()
+        } else {
+            needsDisplay = true
+        }
+    }
+
+    private func renderMetal() {
+        guard let ml = layer as? CAMetalLayer, let r = MetalRenderer.shared else {
+            needsDisplay = true
+            return
+        }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let pw = max(1, Int((bounds.width * scale).rounded()))
+        let ph = max(1, Int((bounds.height * scale).rounded()))
+        if ml.drawableSize.width != CGFloat(pw) || ml.drawableSize.height != CGFloat(ph)
+            || metalSurface?.pixelWidth != pw || metalSurface?.pixelHeight != ph
+        {
+            ml.contentsScale = scale
+            ml.drawableSize = CGSize(width: pw, height: ph)
+            metalSurface = MetalSurface(
+                renderer: r, pixelWidth: pw, pixelHeight: ph,
+                viewWidth: Double(bounds.width), viewHeight: Double(bounds.height))
+        }
+        guard let surface = metalSurface, let drawable = ml.nextDrawable(),
+              let cb = r.queue.makeCommandBuffer()
+        else { return }
+        let (canvas, mc) = surface.begin(commandBuffer: cb, target: drawable.texture)
+        if let render = render { render(canvas) }
+        mc.finish()
+        cb.present(drawable)
+        cb.commit()
     }
 }
 
@@ -167,7 +232,7 @@ final class Stage {
             rig.draw(canvas, pose, x: px, y: py, scale: pscale, view: [0, 0, w, h])
             canvas.restore()
         }
-        catView.needsDisplay = true
+        catView.present()
         drawYarn(p, dt, now)
         if !firstDrawReported {
             firstDrawReported = true
@@ -218,7 +283,7 @@ final class Stage {
             yv.draw(canvas)
             canvas.restore()
         }
-        ballView.needsDisplay = true
+        ballView.present()
     }
 
     var hasHeldYarn: Bool { held && yarn != nil && !ballView.isHidden }
@@ -236,7 +301,7 @@ final class Stage {
         ballView.isHidden = true
         catView.render = { canvas in canvas.clearRect(0, 0, 300, 300) }
         ballView.render = nil
-        catView.needsDisplay = true
-        ballView.needsDisplay = true
+        catView.present()
+        ballView.present()
     }
 }

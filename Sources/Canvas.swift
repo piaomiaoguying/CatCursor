@@ -45,11 +45,13 @@ struct CanvasColor: Equatable {
 enum CanvasLineCap { case butt, round, square }
 enum CanvasLineJoin { case miter, round, bevel }
 
-/// A small Canvas 2D compatible drawing surface on top of CGContext. It implements
-/// exactly the subset of the CanvasRenderingContext2D API used by the CatCursor
-/// renderer (original project is MIT licensed).
+/// A small Canvas 2D compatible drawing surface. Implements exactly the subset
+/// of the CanvasRenderingContext2D API used by the CatCursor renderer, backed
+/// either by CoreGraphics or by the Metal rasterizer (original project is MIT licensed).
 final class CGCanvas {
-    let ctx: CGContext
+    let ctx: CGContext?
+    let metal: MetalCanvas?
+
     @exclusivity(unchecked) var fillColor: CanvasColor = .black
     @exclusivity(unchecked) var strokeColor: CanvasColor = .black
     @exclusivity(unchecked) var globalAlpha: Double = 1
@@ -57,7 +59,7 @@ final class CGCanvas {
     @exclusivity(unchecked) var lineCap: CanvasLineCap = .butt
     @exclusivity(unchecked) var lineJoin: CanvasLineJoin = .miter
 
-    @exclusivity(unchecked) private var path = CGMutablePath()
+    @exclusivity(unchecked) private var path: CGMutablePath? = nil
     private struct State {
         var fill: CanvasColor
         var stroke: CanvasColor
@@ -70,13 +72,21 @@ final class CGCanvas {
 
     init(_ ctx: CGContext) {
         self.ctx = ctx
+        self.metal = nil
+        self.path = CGMutablePath()
+    }
+
+    init(_ metal: MetalCanvas) {
+        self.ctx = nil
+        self.metal = metal
+        self.path = nil
     }
 
     // MARK: Styles
 
     func save() {
         stack.append(State(fill: fillColor, stroke: strokeColor, alpha: globalAlpha, width: lineWidth, cap: lineCap, join: lineJoin))
-        ctx.saveGState()
+        if let m = metal { m.save() } else { ctx!.saveGState() }
     }
 
     func restore() {
@@ -84,55 +94,87 @@ final class CGCanvas {
             fillColor = s.fill; strokeColor = s.stroke; globalAlpha = s.alpha
             lineWidth = s.width; lineCap = s.cap; lineJoin = s.join
         }
-        ctx.restoreGState()
+        if let m = metal { m.restore() } else { ctx!.restoreGState() }
     }
 
     // MARK: Transform
 
-    func translate(_ x: Double, _ y: Double) { ctx.translateBy(x: CGFloat(x), y: CGFloat(y)) }
-    func scale(_ x: Double, _ y: Double) { ctx.scaleBy(x: CGFloat(x), y: CGFloat(y)) }
-    func rotate(_ a: Double) { ctx.rotate(by: CGFloat(a)) }
+    func translate(_ x: Double, _ y: Double) {
+        if let m = metal { m.translate(x, y) } else { ctx!.translateBy(x: CGFloat(x), y: CGFloat(y)) }
+    }
+
+    func scale(_ x: Double, _ y: Double) {
+        if let m = metal { m.scale(x, y) } else { ctx!.scaleBy(x: CGFloat(x), y: CGFloat(y)) }
+    }
+
+    func rotate(_ a: Double) {
+        if let m = metal { m.rotate(a) } else { ctx!.rotate(by: CGFloat(a)) }
+    }
 
     // Canvas transform(a, b, c, d, e, f): x' = a*x + c*y + e, y' = b*x + d*y + f.
     func transform(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ e: Double, _ f: Double) {
-        ctx.concatenate(CGAffineTransform(a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(e), ty: CGFloat(f)))
+        if let m = metal {
+            m.transform(a, b, c, d, e, f)
+        } else {
+            ctx!.concatenate(CGAffineTransform(a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(e), ty: CGFloat(f)))
+        }
     }
 
     func setTransform(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ e: Double, _ f: Double) {
-        let target = CGAffineTransform(a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(e), ty: CGFloat(f))
-        ctx.concatenate(ctx.ctm.inverted())
-        ctx.concatenate(target)
+        if let m = metal {
+            m.setTransform(a, b, c, d, e, f)
+        } else {
+            let target = CGAffineTransform(a: CGFloat(a), b: CGFloat(b), c: CGFloat(c), d: CGFloat(d), tx: CGFloat(e), ty: CGFloat(f))
+            ctx!.concatenate(ctx!.ctm.inverted())
+            ctx!.concatenate(target)
+        }
     }
 
     func getTransform() -> CF2 {
-        let t = ctx.ctm
+        if let m = metal { return m.getTransform() }
+        let t = ctx!.ctm
         return CF2(a: Double(t.a), b: Double(t.b), c: Double(t.c), d: Double(t.d), e: Double(t.tx), f: Double(t.ty))
     }
 
     // MARK: Path building
 
     func beginPath() {
-        path = CGMutablePath()
+        if let m = metal {
+            m.beginPath()
+        } else {
+            path = CGMutablePath()
+        }
     }
 
     func moveTo(_ x: Double, _ y: Double) {
-        path.move(to: CGPoint(x: x, y: y))
+        if let m = metal { m.moveTo(x, y) } else { path!.move(to: CGPoint(x: x, y: y)) }
     }
 
     func lineTo(_ x: Double, _ y: Double) {
-        path.addLine(to: CGPoint(x: x, y: y))
+        if let m = metal { m.lineTo(x, y) } else { path!.addLine(to: CGPoint(x: x, y: y)) }
     }
 
     func quadraticCurveTo(_ cpx: Double, _ cpy: Double, _ x: Double, _ y: Double) {
-        path.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: cpx, y: cpy))
+        if let m = metal {
+            m.quadraticCurveTo(cpx, cpy, x, y)
+        } else {
+            path!.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: cpx, y: cpy))
+        }
     }
 
     func bezierCurveTo(_ cp1x: Double, _ cp1y: Double, _ cp2x: Double, _ cp2y: Double, _ x: Double, _ y: Double) {
-        path.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: cp1x, y: cp1y), control2: CGPoint(x: cp2x, y: cp2y))
+        if let m = metal {
+            m.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y)
+        } else {
+            path!.addCurve(
+                to: CGPoint(x: x, y: y),
+                control1: CGPoint(x: cp1x, y: cp1y),
+                control2: CGPoint(x: cp2x, y: cp2y))
+        }
     }
 
     func closePath() {
-        path.closeSubpath()
+        if let m = metal { m.closePath() } else { path!.closeSubpath() }
     }
 
     func arc(_ cx: Double, _ cy: Double, _ r: Double, _ start: Double, _ end: Double, _ anticlockwise: Bool = false) {
@@ -144,6 +186,10 @@ final class CGCanvas {
     }
 
     private func addArc(cx: Double, cy: Double, rx: Double, ry: Double, rotation: Double, start: Double, end: Double, anticlockwise: Bool) {
+        if let m = metal {
+            m.addArc(cx: cx, cy: cy, rx: rx, ry: ry, rotation: rotation, start: start, end: end, anticlockwise: anticlockwise)
+            return
+        }
         let tau = 2 * Double.pi
         var sweep = end - start
         if !anticlockwise {
@@ -167,13 +213,13 @@ final class CGCanvas {
             return (-rx * s * cr - ry * c * sr, -rx * s * sr + ry * c * cr)
         }
         let p0 = pt(start)
-        if !path.isEmpty {
-            let cur = path.currentPoint
+        if !path!.isEmpty {
+            let cur = path!.currentPoint
             if abs(Double(cur.x) - p0.0) > 1e-9 || abs(Double(cur.y) - p0.1) > 1e-9 {
-                path.addLine(to: CGPoint(x: p0.0, y: p0.1))
+                path!.addLine(to: CGPoint(x: p0.0, y: p0.1))
             }
         } else {
-            path.move(to: CGPoint(x: p0.0, y: p0.1))
+            path!.move(to: CGPoint(x: p0.0, y: p0.1))
         }
         if abs(sweep) < 1e-12 { return }
         let segments = max(1, Int(ceil(abs(sweep) / (Double.pi / 2))))
@@ -186,7 +232,7 @@ final class CGCanvas {
             let d0 = der(a0), d1 = der(a1)
             let c1 = (q0.0 + d0.0 * h, q0.1 + d0.1 * h)
             let c2 = (q1.0 - d1.0 * h, q1.1 - d1.1 * h)
-            path.addCurve(
+            path!.addCurve(
                 to: CGPoint(x: q1.0, y: q1.1),
                 control1: CGPoint(x: c1.0, y: c1.1),
                 control2: CGPoint(x: c2.0, y: c2.1))
@@ -197,15 +243,25 @@ final class CGCanvas {
     // MARK: Painting
 
     func fill() {
+        if let m = metal {
+            m.fill(color: fillColor, alpha: globalAlpha)
+            return
+        }
+        let ctx = ctx!
         ctx.saveGState()
         ctx.setAlpha(CGFloat(clamp(globalAlpha)))
         ctx.setFillColor(fillColor.cg)
-        ctx.addPath(path)
+        ctx.addPath(path!)
         ctx.fillPath(using: .winding)
         ctx.restoreGState()
     }
 
     func stroke() {
+        if let m = metal {
+            m.stroke(color: strokeColor, alpha: globalAlpha, width: lineWidth, cap: lineCap, join: lineJoin)
+            return
+        }
+        let ctx = ctx!
         ctx.saveGState()
         ctx.setAlpha(CGFloat(clamp(globalAlpha)))
         ctx.setStrokeColor(strokeColor.cg)
@@ -220,17 +276,27 @@ final class CGCanvas {
         case .round: ctx.setLineJoin(.round)
         case .bevel: ctx.setLineJoin(.bevel)
         }
-        ctx.addPath(path)
+        ctx.addPath(path!)
         ctx.strokePath()
         ctx.restoreGState()
     }
 
     func clip() {
-        ctx.addPath(path)
+        if let m = metal {
+            m.clip()
+            return
+        }
+        let ctx = ctx!
+        ctx.addPath(path!)
         ctx.clip()
     }
 
     func clearRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) {
+        if let m = metal {
+            m.clearRect(x, y, w, h)
+            return
+        }
+        let ctx = ctx!
         ctx.saveGState()
         ctx.setBlendMode(.clear)
         ctx.fill(CGRect(x: x, y: y, width: w, height: h))

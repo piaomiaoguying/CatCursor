@@ -11,6 +11,7 @@ struct StageTest {
         return 0
     }
     static func main() {
+        setenv("CAT_RENDERER", "cg", 1)
         let args = CommandLine.arguments
         guard args.count >= 3,
               let data = try? Data(contentsOf: URL(fileURLWithPath: args[1])),
