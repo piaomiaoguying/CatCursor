@@ -12,6 +12,7 @@
 - **Core Graphics 回退**：设置环境变量 `CAT_RENDERER=cg` 可切回纯 Core Graphics / CPU 渲染路径，回退路径的输出与历史基线逐字节一致。
 - **画面与原版对齐**：交互、骨骼动画、动作片段、毛线球物理和行为状态机按原版逐段移植；黑猫 / 橘猫的姿势、骨骼、毛线球轨迹与原版 JS 误差在 1e-12 量级，渲染差异仅存在于抗锯齿边缘。原版源码里的狗 / 仓鼠 / 兔子未在界面提供，本版只包含界面可选的黑猫与橘猫。
 - **离线与无副作用**：无网络请求、无遥测、无更新检查；不写磁盘日志，不保存或上传鼠标轨迹；设置只写入 `UserDefaults`。鼠标监听只处理点击、拖动和滚轮，不监听键盘。
+- **远程控制兼容**：检测到网易 UU 远程等远程控制会话（出现高于光标层的远程窗口或 `UURemoteServer` 窗口）时自动保留系统指针、隐藏自绘红点，小猫继续跟随系统指针并响应点击/拖动/滚轮；远程会话结束后自动恢复替换系统指针。可用 `CAT_REMOTE_COMPAT=1` 强制开启该模式。
 - **验证工具齐全**：提供无头逐帧回放（`RenderTest`）、桌面交互层回放（`StageTest`）、应用自测（`--self-test`）、帧率/CPU 基准（`--benchmark` / `--benchmark-drag`）和 60 秒自动演示（`--demo`）。
 
 ## 和小猫互动
@@ -46,6 +47,7 @@ zsh build.sh
 
 - 默认使用 Metal：Metal 路径光栅化 + Metal compute 轮廓场。
 - `CAT_RENDERER=cg dist/猫猫光标.app/Contents/MacOS/CatCursor`：切回 Core Graphics 渲染 + CPU 轮廓场。
+- `CAT_REMOTE_COMPAT=1 dist/猫猫光标.app/Contents/MacOS/CatCursor`：强制远程控制兼容模式（保留系统指针、隐藏自绘红点）；默认自动检测远程控制窗口。
 - `--demo`：自动演示 60 秒（先走动、拍爪，再推毛线球、滚动翻滚、快速跑动、绕圈等），结束后自动退出并恢复系统指针；可用 `CAT_DEMO_SECONDS=10` 调整时长。演示只驱动应用内的光点，不向其他窗口发送真实鼠标事件。
 - `--self-test`：模拟暂停/恢复指针、点击、拖动毛线球与淡出并检查状态，输出全为 true 表示通过。
 - `--benchmark` / `--benchmark-drag`：运行 3.5 秒统计窗口，打印 `fps` 与 `worstMs` 后退出。

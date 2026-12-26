@@ -100,6 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var demoClickDone = false
     var demoScrollNext: TimeInterval = 0
 
+    let remoteEnv = ProcessInfo.processInfo.environment["CAT_REMOTE_COMPAT"]
+    var remoteCompat = false
+    var nextRemoteCheck: TimeInterval = 0
     var nextCheck: TimeInterval = 0
     var hidden = false
     var paused = false
@@ -190,11 +193,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer = clock
         clock.add(to: .main, forMode: .common)
 
+        if !selfTest { remoteCompat = detectRemoteActive() }
         ready = true
         move()
     }
 
+    // Remote-control sessions (e.g. UU Remote) need the OS cursor to stay visible;
+    // hiding/owning the cursor breaks their phone-side pointer. Above-cursor-layer
+    // windows (or a UURemoteServer window) indicate an active remote session.
+    func detectRemoteActive() -> Bool {
+        if let v = remoteEnv { return v == "1" }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let b = w[kCGWindowBounds as String] as? [String: Any]
+            let wd = (b?["Width"] as? Double) ?? 0
+            let ht = (b?["Height"] as? Double) ?? 0
+            if owner.contains("UURemoteServer") && wd >= 300 && ht >= 200 { return true }
+            if layer > cursorLevel && wd >= 300 && ht >= 200 && owner != "Window Server" && !owner.contains("猫猫光标") {
+                return true
+            }
+        }
+        return false
+    }
+
+    func setRemoteCompat(_ active: Bool) {
+        if active == remoteCompat { return }
+        remoteCompat = active
+        if active {
+            if hidden {
+                CGDisplayShowCursor(0)
+                hidden = false
+            }
+            dot.orderOut(nil)
+        } else {
+            hidden = false
+        }
+    }
+
     @objc func refresh(_ clock: CADisplayLink) {
+        let now = clock.timestamp
+        if !selfTest && now >= nextRemoteCheck {
+            nextRemoteCheck = now + 0.25
+            setRemoteCompat(detectRemoteActive())
+        }
         if demo {
             demoStep(clock.timestamp)
         } else if benchmarkDrag {
@@ -428,7 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         guard ready, !paused else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if hidden && now >= nextCheck {
+        if !remoteCompat && hidden && now >= nextCheck {
             nextCheck = now + 0.008
             if cursorVisible?() == true {
                 CGDisplayShowCursor(0)
@@ -451,12 +495,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard p != previous || !action.isEmpty || dragging != wasDragging else { return }
         previous = p
         dot.setFrameOrigin(NSPoint(x: p.x - 12, y: p.y - 12))
-        if dragging {
+        if remoteCompat {
+            if dot.isVisible { dot.orderOut(nil) }
+        } else if dragging {
             if dot.isVisible { dot.orderOut(nil) }
         } else if !dot.isVisible {
             dot.orderFrontRegardless()
         }
-        if drawn && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
+        if !remoteCompat && drawn && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
         guard
             let frame = NSScreen.screens.first(where: { $0.frame.contains(p) })?.frame ?? screen
                 ?? NSScreen.main?.frame
