@@ -309,7 +309,11 @@ extension CatRig {
     }
 
     // Original `Aq`: build the combined silhouette field.
-    func buildSilhouette(_ scale: Double, _ ringStep: Int, _ skel: Skeleton, _ q: Pose) {
+    func buildSilhouette(_ scale: Double, _ ringStep: Int, _ skel: Skeleton, _ q: Pose, useGPU: Bool = false) {
+        if useGPU, let mc = MetalCompute.shared,
+           mc.buildSilhouette(self, scale, ringStep, skel, q) {
+            return
+        }
         prepareGrid(scale)
         let total = cols * rows
         var filled = [Bool](repeating: false, count: 9)

@@ -221,14 +221,20 @@ extension CatRig {
         let step = hi ? 1 : 2
         let skel = solve(q)
         buildBlobs(skel, q, false)
+        if !hi {
+            sampleRings(step)
+            buildSilhouette(g, step, skel, q, useGPU: o.metal != nil)
+        }
         o.save()
         o.translate(x, y)
         o.scale(scale, scale)
         if shadow { drawShadow(o, q, hi) }
         if fx { drawFx(o, q, "back", nil, skel) }
-        if hi { buildBlobs(skel, q, true) }
-        sampleRings(step)
-        buildSilhouette(g, step, skel, q)
+        if hi {
+            buildBlobs(skel, q, true)
+            sampleRings(step)
+            buildSilhouette(g, step, skel, q, useGPU: false)
+        }
         if outline {
             o.fillColor = RigConstants.sticker
             o.beginPath()

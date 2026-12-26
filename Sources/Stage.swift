@@ -72,6 +72,7 @@ final class CanvasLayerView: NSView {
     }
 
     private func renderMetal() {
+        guard !isHidden, let win = window, win.isVisible, bounds.width > 0, bounds.height > 0 else { return }
         guard let ml = layer as? CAMetalLayer, let r = MetalRenderer.shared else {
             needsDisplay = true
             return

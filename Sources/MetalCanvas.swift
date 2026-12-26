@@ -346,7 +346,7 @@ final class MetalCanvas {
     private var target: MTLTexture
     private var wPx: Double
     private var hPx: Double
-    private var encoder: MTLRenderCommandEncoder
+    private var encoder: MTLRenderCommandEncoder?
 
     private var transform: MAffine
     private var transformStack: [MAffine] = []
@@ -375,9 +375,7 @@ final class MetalCanvas {
         self.wPx = Double(target.width)
         self.hPx = Double(target.height)
         self.transform = MAffine(a: surface.baseScale, b: 0, c: 0, d: surface.baseScale, tx: 0, ty: 0)
-        self.encoder = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
-            color: surface.msaaColor, resolve: target, stencil: surface.stencilTex, clear: true))!
-        self.encoder.setCullMode(.none)
+        self.encoder = nil
     }
 
     fileprivate func reset(commandBuffer: MTLCommandBuffer, target: MTLTexture) {
@@ -397,9 +395,16 @@ final class MetalCanvas {
         fillNeg.removeAll(keepingCapacity: true)
         strokeVerts.removeAll(keepingCapacity: true)
         poly.removeAll(keepingCapacity: true)
-        encoder = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
+        encoder = nil
+    }
+
+    @inline(__always) private func ensureEncoder() -> MTLRenderCommandEncoder {
+        if let e = encoder { return e }
+        let e = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
             color: surface.msaaColor, resolve: target, stencil: surface.stencilTex, clear: true))!
-        encoder.setCullMode(.none)
+        e.setCullMode(.none)
+        encoder = e
+        return e
     }
 
     private static func passDescriptor(
@@ -418,15 +423,10 @@ final class MetalCanvas {
         return d
     }
 
-    private func restartMain() {
-        encoder.endEncoding()
-        encoder = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
-            color: surface.msaaColor, resolve: target, stencil: surface.stencilTex, clear: false))!
-        encoder.setCullMode(.none)
-    }
-
     func finish() {
-        encoder.endEncoding()
+        let e = ensureEncoder()
+        e.endEncoding()
+        encoder = nil
     }
 
     // MARK: State
@@ -850,35 +850,40 @@ final class MetalCanvas {
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
 
-    private func encodeFill(_ pos: [Float], _ neg: [Float], color: SIMD4<Float>) {
+    private func encodeFill(_ pos: [Float], _ neg: [Float], color: SIMD4<Float>, encoder enc: MTLRenderCommandEncoder) {
         if pos.isEmpty && neg.isEmpty { return }
-        encodeStencilPass(pos, neg, encoder: encoder)
-        encodeCover(color, clip: clipMask, encoder: encoder)
+        encodeStencilPass(pos, neg, encoder: enc)
+        encodeCover(color, clip: clipMask, encoder: enc)
     }
 
     func fill(color: CanvasColor, alpha: Double) {
         flattenFill()
         if fillPos.isEmpty && fillNeg.isEmpty { return }
-        encodeFill(fillPos, fillNeg, color: coverColor(color, alpha))
+        let enc = ensureEncoder()
+        encodeFill(fillPos, fillNeg, color: coverColor(color, alpha), encoder: enc)
     }
 
     func stroke(color: CanvasColor, alpha: Double, width: Double, cap: CanvasLineCap, join: CanvasLineJoin) {
         flattenStroke(width: width, cap: cap, join: join)
         if strokeVerts.isEmpty { return }
         guard let (buf, off) = surface.arena.append(strokeVerts) else { return }
-        encoder.setRenderPipelineState(renderer.stencilReplace.state)
-        encoder.setDepthStencilState(renderer.stencilReplace.depth)
-        encoder.setStencilReferenceValue(1)
-        encoder.setVertexBuffer(buf, offset: off, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: strokeVerts.count / 2)
-        encodeCover(coverColor(color, alpha), clip: clipMask, encoder: encoder)
+        let enc = ensureEncoder()
+        enc.setRenderPipelineState(renderer.stencilReplace.state)
+        enc.setDepthStencilState(renderer.stencilReplace.depth)
+        enc.setStencilReferenceValue(1)
+        enc.setVertexBuffer(buf, offset: off, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: strokeVerts.count / 2)
+        encodeCover(coverColor(color, alpha), clip: clipMask, encoder: enc)
     }
 
     func clip() {
         flattenFill()
         let idx = surface.nextMaskIndex()
         guard let pair = surface.maskPair(index: idx) else { return }
-        encoder.endEncoding()
+        if let e = encoder {
+            e.endEncoding()
+            encoder = nil
+        }
         let d = MTLRenderPassDescriptor()
         d.colorAttachments[0].texture = pair.msaa
         d.colorAttachments[0].resolveTexture = pair.resolve
@@ -895,9 +900,10 @@ final class MetalCanvas {
         encodeCover(SIMD4<Float>(1, 1, 1, 1), clip: clipMask, encoder: mEnc)
         mEnc.endEncoding()
         clipMask = pair.resolve
-        encoder = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
+        let e = commandBuffer.makeRenderCommandEncoder(descriptor: Self.passDescriptor(
             color: surface.msaaColor, resolve: target, stencil: surface.stencilTex, clear: false))!
-        encoder.setCullMode(.none)
+        e.setCullMode(.none)
+        encoder = e
     }
 
     func clearRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) {
@@ -918,9 +924,10 @@ final class MetalCanvas {
         emitVertex(p2.0, p2.1, &v)
         emitVertex(p3.0, p3.1, &v)
         guard let (buf, off) = surface.arena.append(v) else { return }
-        encoder.setRenderPipelineState(renderer.clearPipe.state)
-        encoder.setDepthStencilState(renderer.clearPipe.depth)
-        encoder.setVertexBuffer(buf, offset: off, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        let enc = ensureEncoder()
+        enc.setRenderPipelineState(renderer.clearPipe.state)
+        enc.setDepthStencilState(renderer.clearPipe.depth)
+        enc.setVertexBuffer(buf, offset: off, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 }
